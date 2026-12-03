@@ -22,8 +22,10 @@ export const ACTIONS = new Set([
   "binding.set",
   "binding.list",
   "mind.plan",
+  "mind.plan.batch",
   "knowledge.write.plan",
 ]);
+const MAX_MIND_BATCH = 20;
 export const actionRef = (q) =>
   `projects/${slug(q.project)}/requirements/${slug(q.requirement)}/actions/${slug(q.operation)}.json`;
 export function requireAction(rt, q, active = true) {
@@ -74,6 +76,7 @@ export async function actionCommand(rt, q) {
         "action.dispatch",
         "action.continue",
         "mind.plan",
+        "mind.plan.batch",
         "knowledge.write.plan",
       ].includes(q.action),
     );
@@ -208,6 +211,126 @@ function local(rt, q) {
       requires_save: true,
     });
   }
+  if (q.action === "mind.plan.batch") {
+    const task = rt.task(q);
+    const maxBatch = q.max_batch_size ?? MAX_MIND_BATCH;
+    need(
+      Number.isSafeInteger(maxBatch) && maxBatch >= 1 && maxBatch <= MAX_MIND_BATCH,
+      "INVALID_INPUT",
+      `max_batch_size must be 1–${MAX_MIND_BATCH}.`,
+    );
+    need(
+      Array.isArray(q.bindings) &&
+        q.bindings.length > 0 &&
+        new Set(q.bindings).size === q.bindings.length,
+      "INVALID_INPUT",
+      "Provide unique binding IDs in bindings.",
+    );
+    need(
+      q.bindings.length <= maxBatch,
+      "BATCH_TOO_LARGE",
+      `Split Mind writes into small batches of at most ${maxBatch} nodes to avoid garbled writes.`,
+    );
+    need(
+      q.window_key &&
+        typeof q.document_revision === "string" &&
+        q.document_revision,
+      "INVALID_INPUT",
+      "Use a fresh window identity and document revision.",
+    );
+    const operations = [],
+      bindingPins = [],
+      resultPins = [],
+      expectedReadbacks = [];
+    let docRef = null;
+    for (const bid of q.bindings) {
+      const bSlug = slug(bid),
+        bRef = `${task.prefix}/bindings/${bSlug}.json`,
+        binding = rt.store.read(bRef);
+      need(
+        binding.data.carrier === "mind" &&
+          binding.data.case &&
+          task.r.data.cases.includes(binding.data.case),
+        "BINDING_SCOPE",
+        "Binding is outside this task.",
+      );
+      const pin = rt.artifact(task.prefix, binding.data.artifact.artifact);
+      need(
+        pin.data.sha256 === binding.data.artifact.sha256,
+        "ARTIFACT_DRIFT",
+        "Case source changed.",
+      );
+      const rRef = `${task.prefix}/runs/${task.r.data.run}/${binding.data.case}.json`,
+        result = rt.store.read(rRef);
+      need(
+        result.data.task === q.task,
+        "NOT_OWNER",
+        "Scenario result belongs to another task.",
+      );
+      need(
+        ["passed", "failed"].includes(result.data.status),
+        "RESULT_NOT_TERMINAL",
+        "Only complete pass/fail results have default markers. Other states retain notes.",
+      );
+      const locator = binding.data.locator;
+      need(
+        locator.node_id && locator.document_ref,
+        "INVALID_INPUT",
+        "Binding locator needs node_id and document_ref.",
+      );
+      if (docRef === null) docRef = locator.document_ref;
+      else
+        need(
+          locator.document_ref === docRef,
+          "INVALID_INPUT",
+          "All bindings in one mind.plan.batch must target the same Mind document.",
+        );
+      const add = result.data.status === "passed" ? "100" : "error",
+        remove = add === "100" ? "error" : "100";
+      operations.push(
+        { type: "remove_marker", nodeId: locator.node_id, markerKey: remove },
+        { type: "add_marker", nodeId: locator.node_id, markerKey: add },
+      );
+      bindingPins.push({
+        ref: bRef,
+        revision: binding.revision,
+        sha256: binding.sha256,
+      });
+      resultPins.push({
+        ref: rRef,
+        revision: result.revision,
+        sha256: result.sha256,
+      });
+      expectedReadbacks.push({
+        window_key: q.window_key,
+        node_id: locator.node_id,
+        marker: add,
+        document_ref: locator.document_ref,
+        case: binding.data.case,
+      });
+    }
+    return local(rt, {
+      ...q,
+      action: "action.prepare",
+      provider: "mcp",
+      effect: "write",
+      resource: `mind:${docRef}`,
+      authorization_basis: text(q.authorization_basis, "authorization_basis"),
+      payload: {
+        tool: "mind_apply_node_operations",
+        provider: "asynctest-mind",
+        arguments: {
+          windowKey: q.window_key,
+          expectedRevision: q.document_revision,
+          operations,
+        },
+      },
+      binding_pins: bindingPins,
+      result_pins: resultPins,
+      expected_readbacks: expectedReadbacks,
+      requires_save: true,
+    });
+  }
   if (q.action === "knowledge.write.plan") {
     const { prefix } = rt.task(q);
     need(
@@ -217,37 +340,19 @@ function local(rt, q) {
     );
     need(object(q.arguments), "INVALID_INPUT", "Arguments required.");
     rejectPlainSecrets(q.arguments);
-    if (q.arguments.interaction_response) {
-      need(
-        false,
-        "CONTINUATION_REQUIRED",
-        "Use action.continue with the original pending action.",
-      );
-      need(
-        q.user_confirmation && q.preview_artifact,
-        "CONFIRMATION_REQUIRED",
-        "A concrete preview and the user response are required.",
-      );
-      rt.artifact(prefix, q.preview_artifact);
-      need(
-        !q.arguments.project &&
-          !q.arguments.items &&
-          !q.arguments.changes &&
-          !q.arguments.replacement &&
-          !q.arguments.targets,
-        "INVALID_INPUT",
-        "Do not mix preview response and new input.",
-      );
-    } else {
-      const facts = rt.workflow_read({ ...q, include_details: true }).facts;
-      need(
-        q.early_write_basis ||
-          (facts.release?.status === "released" &&
-            facts.stability?.status === "confirmed"),
-        "KNOWLEDGE_NOT_STABLE",
-        "Wait for release and stability, or record the user’s specific early-write instruction.",
-      );
-    }
+    need(
+      !q.arguments.interaction_response,
+      "CONTINUATION_REQUIRED",
+      "Use action.continue with the original pending action.",
+    );
+    const facts = rt.workflow_read({ ...q, include_details: true }).facts;
+    need(
+      q.early_write_basis ||
+        (facts.release?.status === "released" &&
+          facts.stability?.status === "confirmed"),
+      "KNOWLEDGE_NOT_STABLE",
+      "Wait for release and stability, or record the user’s specific early-write instruction.",
+    );
     return local(rt, {
       ...q,
       action: "action.prepare",
@@ -307,8 +412,11 @@ function local(rt, q) {
         created_at: now(),
         attempts: 0,
         binding_pin: q.binding_pin ?? null,
+        binding_pins: q.binding_pins ?? null,
         result_pin: q.result_pin ?? null,
+        result_pins: q.result_pins ?? null,
         expected_readback: q.expected_readback ?? null,
+        expected_readbacks: q.expected_readbacks ?? null,
         requires_save: q.requires_save ?? false,
         confirmation_basis: q.confirmation_basis ?? null,
       };
@@ -342,7 +450,13 @@ function local(rt, q) {
       "CONFIG_CHANGED",
       "Project configuration changed.",
     );
-    for (const pin of [r.data.binding_pin, r.data.result_pin].filter(Boolean)) {
+    const allPins = [
+      r.data.binding_pin,
+      ...(r.data.binding_pins ?? []),
+      r.data.result_pin,
+      ...(r.data.result_pins ?? []),
+    ].filter(Boolean);
+    for (const pin of allPins) {
       const current = rt.store.read(pin.ref);
       need(
         current.revision === pin.revision && current.sha256 === pin.sha256,
@@ -450,11 +564,38 @@ function local(rt, q) {
     if (q.readback_artifact) rt.artifact(rt.req(q).prefix, q.readback_artifact);
     if (q.status === "completed" && r.data.requires_save) {
       need(
-        q.save_verified === true &&
-          q.marker_readback?.node_id === r.data.expected_readback.node_id &&
-          q.marker_readback?.marker === r.data.expected_readback.marker,
+        q.save_verified === true,
         "CARRIER_READBACK",
         "Save and marker readback must match the target.",
+      );
+      if (Array.isArray(r.data.expected_readbacks)) {
+        const list = q.marker_readbacks;
+        need(
+          Array.isArray(list) &&
+            r.data.expected_readbacks.every((exp) =>
+              list.some(
+                (act) =>
+                  act?.node_id === exp.node_id && act?.marker === exp.marker,
+              ),
+            ),
+          "CARRIER_READBACK",
+          "Batch save and marker readbacks must match every planned node.",
+        );
+      } else {
+        need(
+          q.marker_readback?.node_id === r.data.expected_readback.node_id &&
+            q.marker_readback?.marker === r.data.expected_readback.marker,
+          "CARRIER_READBACK",
+          "Save and marker readback must match the target.",
+        );
+      }
+      const rbArt = rt.artifact(rt.req(q).prefix, q.readback_artifact);
+      const rbText = fs.readFileSync(rt.store.path(rbArt.data.path), "utf8");
+      need(
+        !rbText.includes("\uFFFD") &&
+          !JSON.stringify(q.tool_result).includes("\uFFFD"),
+        "GARBLED_TEXT_DETECTED",
+        "Replacement character (U+FFFD) detected in Mind readback; inspect the saved document and retry in smaller batches.",
       );
     }
     if (q.status === "waiting_user")

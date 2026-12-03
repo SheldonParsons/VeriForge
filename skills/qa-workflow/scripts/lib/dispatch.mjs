@@ -6,6 +6,7 @@ import { ACTIONS, actionCommand } from "./actions.mjs";
 import { httpExecute } from "./http.mjs";
 import { annotate } from "./annotate.mjs";
 import { MODULE_ACTIONS, moduleAction } from "./modules.mjs";
+import { SAMPLE_ACTIONS, sampleAction } from "./samples.mjs";
 import { auditDelivery } from "./audit.mjs";
 import { bugDraft } from "./bugs.mjs";
 
@@ -59,6 +60,7 @@ export async function dispatch(workspace, q) {
     return bugDraft(rt, q);
   }
   if (MODULE_ACTIONS.has(q.action)) return moduleAction(rt, q);
+  if (SAMPLE_ACTIONS.has(q.action)) return sampleAction(rt, q);
   if (CONTEXT_ACTIONS.has(q.action)) return contextAction(rt, q);
   if (ACTIONS.has(q.action)) return actionCommand(rt, q);
   if (q.action === "http.execute") return httpExecute(rt, q);

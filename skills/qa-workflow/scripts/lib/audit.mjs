@@ -140,6 +140,15 @@ export function auditDelivery(rt, q) {
     "Select explicit run IDs.",
   );
   q.runs.forEach(slug);
+  const retestRuns = q.retest_runs ?? [];
+  need(
+    Array.isArray(retestRuns) &&
+      new Set(retestRuns).size === retestRuns.length &&
+      retestRuns.every((r) => !q.runs.includes(r)),
+    "INVALID_INPUT",
+    "retest_runs must be unique run IDs disjoint from baseline runs.",
+  );
+  retestRuns.forEach(slug);
   const bindings = q.bugs ?? [];
   need(
     Array.isArray(bindings) &&
@@ -162,26 +171,8 @@ export function auditDelivery(rt, q) {
   );
   const usedBugs = new Set();
   const results = [];
-  for (const id of selected) {
-    const candidates = q.runs
-      .map((run) => ({
-        run,
-        record: rt.store.read(`${prefix}/runs/${run}/${id}.json`, true),
-      }))
-      .filter((x) => x.record);
-    if (!candidates.length) {
-      issue("CASE_RESULT_MISSING", { case: id });
-      continue;
-    }
-    if (candidates.length > 1) {
-      issue("AMBIGUOUS_RUN_RESULT", {
-        case: id,
-        runs: candidates.map((c) => c.run),
-      });
-      continue;
-    }
-    const { run, record: r } = candidates[0],
-      expected = map.cases.find((c) => c.id === id);
+  const retestedCases = [];
+  const auditOneRecord = (id, run, r, expected) => {
     if (r.data.case_title !== expected.title)
       issue(
         r.data.case_title
@@ -199,24 +190,69 @@ export function auditDelivery(rt, q) {
       ["passed", "failed"].includes(r.data.status) &&
       !r.data.evidence?.length
     )
-      issue("EVIDENCE_REQUIRED", { case: id });
+      issue("EVIDENCE_REQUIRED", { case: id, run });
     for (const artifact of r.data.evidence ?? []) readArtifact(artifact);
     for (const bug of r.data.bugs ?? []) {
       usedBugs.add(bug);
       if (!bugIds.has(bug)) issue("BUG_BINDING_MISSING", { case: id, bug });
     }
     if (q.require_sync === true && r.data.sync !== "confirmed")
-      issue("CARRIER_SYNC_PENDING", { case: id });
+      issue("CARRIER_SYNC_PENDING", { case: id, run });
     if (r.data.sync === "confirmed") {
-      if (!r.data.sync_receipt) issue("CARRIER_RECEIPT_MISSING", { case: id });
+      if (!r.data.sync_receipt)
+        issue("CARRIER_RECEIPT_MISSING", { case: id, run });
       else readArtifact(r.data.sync_receipt);
     }
+  };
+  for (const id of selected) {
+    const expected = map.cases.find((c) => c.id === id);
+    const candidates = q.runs
+      .map((run) => ({
+        run,
+        record: rt.store.read(`${prefix}/runs/${run}/${id}.json`, true),
+      }))
+      .filter((x) => x.record);
+    if (!candidates.length) {
+      issue("CASE_RESULT_MISSING", { case: id });
+      continue;
+    }
+    if (candidates.length > 1) {
+      issue("AMBIGUOUS_RUN_RESULT", {
+        case: id,
+        runs: candidates.map((c) => c.run),
+      });
+      continue;
+    }
+    const { run, record: r } = candidates[0];
+    auditOneRecord(id, run, r, expected);
+    let effectiveStatus = r.data.status,
+      effectiveRun = run;
+    for (const rr of retestRuns) {
+      const tr = rt.store.read(`${prefix}/runs/${rr}/${id}.json`, true);
+      if (tr) {
+        auditOneRecord(id, rr, tr, expected);
+        effectiveStatus = tr.data.status;
+        effectiveRun = rr;
+      }
+    }
+    if (effectiveRun !== run)
+      retestedCases.push({
+        case: id,
+        title: expected.title,
+        baseline_run: run,
+        baseline_status: r.data.status,
+        retest_run: effectiveRun,
+        effective_status: effectiveStatus,
+      });
     results.push({
       case: id,
       title: expected.title,
       run,
       status: r.data.status,
       sync: r.data.sync,
+      ...(effectiveRun !== run
+        ? { effective_run: effectiveRun, effective_status: effectiveStatus }
+        : {}),
     });
   }
   for (const b of bindings) {
@@ -292,8 +328,13 @@ export function auditDelivery(rt, q) {
   if (pending.operations.length)
     issue("UNRESOLVED_ACTIONS", { count: pending.operations.length });
   const counts = {};
-  for (const r of results) counts[r.status] = (counts[r.status] ?? 0) + 1;
-  return {
+  const effectiveCounts = {};
+  for (const r of results) {
+    counts[r.status] = (counts[r.status] ?? 0) + 1;
+    const eff = r.effective_status ?? r.status;
+    effectiveCounts[eff] = (effectiveCounts[eff] ?? 0) + 1;
+  }
+  const out = {
     ready: issues.length === 0,
     scope:
       "Local identity, registered results, evidence and draft formatting only; not business acceptance or remote readback.",
@@ -305,4 +346,10 @@ export function auditDelivery(rt, q) {
     warnings,
     external_action_executed: false,
   };
+  if (retestRuns.length) {
+    out.retest_runs = retestRuns;
+    out.effective_counts = effectiveCounts;
+    out.retested_cases = retestedCases;
+  }
+  return out;
 }

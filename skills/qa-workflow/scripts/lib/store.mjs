@@ -356,6 +356,7 @@ export class Store {
       "projects/*/requirements/*/bindings/*.json",
       "projects/*/requirements/*/actions/*.json",
       "projects/*/requirements/*/bugs/*.json",
+      "projects/*/requirements/*/samples/*.json",
       ".qa/resources/*.json",
       ".qa/recovery.json",
     ];

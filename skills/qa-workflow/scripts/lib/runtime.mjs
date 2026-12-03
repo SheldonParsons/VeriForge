@@ -80,6 +80,7 @@ const EXECUTION = new Set([
   "operation.prepare",
   "operation.dispatch",
   "case.record",
+  "case.record.batch",
   "task.resume",
   "task.transfer",
   "action.prepare",
@@ -146,11 +147,14 @@ export class Runtime {
         "resource.acquire",
         "resource.release",
         "artifact.import",
+        "artifact.import.batch",
         "operation.prepare",
         "operation.dispatch",
         "operation.resolve",
         "case.record",
+        "case.record.batch",
         "case.sync",
+        "case.sync.batch",
         "run.summary",
         "workflow.record",
         "workflow.read",
@@ -857,6 +861,28 @@ export class Runtime {
     };
     return receipt(ref, this.store.write(ref, data, 0), { snapshot: asset });
   }
+  artifact_import_batch(q) {
+    need(
+      Array.isArray(q.items) && q.items.length > 0 && q.items.length <= 50,
+      "INVALID_INPUT",
+      "Provide 1–50 artifacts in items.",
+    );
+    const seen = new Set();
+    for (const item of q.items) {
+      need(object(item), "INVALID_INPUT", "Each batch item must be an object.");
+      const id = slug(item.artifact);
+      need(!seen.has(id), "INVALID_INPUT", "Duplicate artifact ID in batch.");
+      seen.add(id);
+    }
+    const imported = q.items.map((item) =>
+      this.artifact_import({
+        ...q,
+        ...item,
+        items: undefined,
+      }),
+    );
+    return { count: imported.length, imported };
+  }
   operation_prepare(q) {
     this.task(q);
     need(
@@ -1005,6 +1031,29 @@ export class Runtime {
       };
     return receipt(ref, this.store.write(ref, data, q.expected_revision));
   }
+  case_record_batch(q) {
+    need(
+      Array.isArray(q.items) && q.items.length > 0 && q.items.length <= 100,
+      "INVALID_INPUT",
+      "Provide 1–100 case results in items.",
+    );
+    const seen = new Set();
+    for (const item of q.items) {
+      need(object(item), "INVALID_INPUT", "Each batch item must be an object.");
+      const id = slug(item.case);
+      need(!seen.has(id), "INVALID_INPUT", "Duplicate case ID in batch.");
+      seen.add(id);
+    }
+    const task = this.task(q);
+    const recorded = q.items.map((item) =>
+      this.case_record({
+        ...q,
+        ...item,
+        items: undefined,
+      }),
+    );
+    return { run: task.r.data.run, count: recorded.length, recorded };
+  }
   case_sync(q) {
     const req = this.req(q),
       task = this.store.read(`${req.prefix}/tasks/${slug(q.task)}.json`).data;
@@ -1029,19 +1078,59 @@ export class Runtime {
     r.data = { ...r.data, sync: "confirmed", sync_receipt: q.receipt };
     return receipt(ref, this.store.write(ref, r.data, q.expected_revision));
   }
+  case_sync_batch(q) {
+    need(
+      Array.isArray(q.items) && q.items.length > 0 && q.items.length <= 100,
+      "INVALID_INPUT",
+      "Provide 1–100 sync items.",
+    );
+    const seen = new Set();
+    for (const item of q.items) {
+      need(object(item), "INVALID_INPUT", "Each batch item must be an object.");
+      const id = slug(item.case);
+      need(!seen.has(id), "INVALID_INPUT", "Duplicate case ID in batch.");
+      seen.add(id);
+    }
+    const synced = q.items.map((item) =>
+      this.case_sync({
+        ...q,
+        receipt: item.receipt ?? q.receipt,
+        ...item,
+        items: undefined,
+      }),
+    );
+    return { count: synced.length, synced };
+  }
   run_summary(q) {
     const { prefix } = this.req(q),
       cases = new Set();
-    slug(q.run);
+    const baseRun = slug(q.run);
+    const retestRuns = q.retest_runs ?? [];
+    need(
+      Array.isArray(retestRuns) &&
+        new Set(retestRuns).size === retestRuns.length,
+      "INVALID_INPUT",
+      "retest_runs must be an array of unique run IDs.",
+    );
+    retestRuns.forEach((r) => {
+      slug(r);
+      need(
+        r !== baseRun,
+        "INVALID_INPUT",
+        "retest_runs must not repeat the baseline run.",
+      );
+    });
     for (const ref of this.store.refs(`${prefix}/tasks/*.json`)) {
       const d = this.store.read(ref).data;
-      if (d.run === q.run) d.cases.forEach((c) => cases.add(c));
+      if (d.run === baseRun) d.cases.forEach((c) => cases.add(c));
     }
     const counts = { passed: 0, failed: 0, blocked: 0, not_run: 0 },
-      bugs = new Set();
+      effectiveCounts = { passed: 0, failed: 0, blocked: 0, not_run: 0 },
+      bugs = new Set(),
+      retestedCases = [];
     let pending = 0;
     for (const c of [...cases].sort()) {
-      const r = this.store.read(`${prefix}/runs/${q.run}/${c}.json`, true),
+      const r = this.store.read(`${prefix}/runs/${baseRun}/${c}.json`, true),
         status = r?.data.status ?? "not_run";
       need(
         CASE_STATES.includes(status),
@@ -1053,9 +1142,33 @@ export class Runtime {
         r.data.bugs.forEach((x) => bugs.add(x));
         if (r.data.sync !== "confirmed") pending++;
       }
+      let effectiveStatus = status,
+        latestRun = r ? baseRun : null;
+      for (const rr of retestRuns) {
+        const tr = this.store.read(`${prefix}/runs/${rr}/${c}.json`, true);
+        if (tr) {
+          need(
+            CASE_STATES.includes(tr.data.status),
+            "INVALID_STATE",
+            "Unknown stored result.",
+          );
+          effectiveStatus = tr.data.status;
+          latestRun = rr;
+          tr.data.bugs.forEach((x) => bugs.add(x));
+        }
+      }
+      effectiveCounts[effectiveStatus] =
+        (effectiveCounts[effectiveStatus] ?? 0) + 1;
+      if (latestRun && latestRun !== baseRun)
+        retestedCases.push({
+          case: c,
+          baseline_status: status,
+          effective_status: effectiveStatus,
+          retest_run: latestRun,
+        });
     }
-    return {
-      run: q.run,
+    const result = {
+      run: baseRun,
       total: cases.size,
       recorded_results: counts,
       distinct_bug_count: bugs.size,
@@ -1063,6 +1176,13 @@ export class Runtime {
       pending_sync: pending,
       scope: "Assigned scenarios in this run only.",
     };
+    if (retestRuns.length) {
+      result.retest_runs = retestRuns;
+      result.effective_results = effectiveCounts;
+      result.retested_cases = retestedCases;
+      result.preserved_original_failures = counts.failed;
+    }
+    return result;
   }
   workflow_record(q) {
     const { prefix } = this.scoped(q),

@@ -66,18 +66,16 @@ node <skill>/scripts/qa.mjs --workspace <workspace> --request /path/to/request.j
 | task.transfer | actor, task, new_owner, previous_owner_stopped:true, note, expected_revision, session_ref? | 核实停止后记录交接 |
 | resource.acquire | actor, task, resource | 返回资源修订，相同真实资源一致命名 |
 | resource.release | actor, task, resource, expected_revision | 先处理未知操作 |
-| operation.prepare | actor, task, operation, resource, resource_revision, intent, correlation, target | 保存意图及回查线索，不保存请求秘密 |
-| operation.dispatch | actor, task, operation, expected_revision | 只记录派发状态，没有发业务请求 |
-| operation.resolve | actor, task, operation, result, evidence, note, expected_revision | result 为 confirmed/not_applied，evidence 为快照标识列表 |
+| operation.prepare / dispatch / resolve | （兼容旧工作空间，新流程统一使用下方 `action.*`） | 旧版操作日志，保留向后兼容 |
 
 ## 产物、结果和备份
 
 | action | 参数 | 说明 |
 | --- | --- | --- |
-| artifact.import | actor, project, requirement, artifact, source_path, purpose, sensitive?, task? | 保存授权文件快照；已有标识不覆盖 |
-| case.record | actor, project, requirement, task, case, status, basis, evidence?, bugs?, expected_revision, case_title? | passed/failed/blocked/not_run；格式 2 另支持 running/needs_verification/skipped/not_applicable。通过、失败、跳过、不适用须证据；首次 expected_revision=0 |
-| case.sync | actor, project, requirement, task, case, receipt, expected_revision | 任务负责人或协调者登记实际回执，receipt 是快照标识 |
-| run.summary | project, requirement, run | 用例与去重 BUG 分开统计 |
+| artifact.import / artifact.import.batch | actor, project, requirement, artifact, source_path, purpose, sensitive?, task?（批量传 `items`） | 保存授权文件快照；已有标识不覆盖 |
+| case.record / case.record.batch | actor, project, requirement, task, case, status, basis, evidence?, bugs?, expected_revision, case_title?（批量传 `items`） | passed/failed/blocked/not_run；格式 2 另支持 running/needs_verification/skipped/not_applicable。通过、失败、跳过、不适用须证据；首次 expected_revision=0 |
+| case.sync / case.sync.batch | actor, project, requirement, task, case, receipt, expected_revision（批量传 `items`） | 任务负责人或协调者登记实际回执，receipt 是快照标识 |
+| run.summary | project, requirement, run, retest_runs? | 用例与去重 BUG 分开统计；传 `retest_runs` 保留原失败并计算复验后有效结果 |
 | backup.create | actor, destination, include_sensitive?, allow_partial? | 本地 ZIP，目标父目录存在且文件不存在，位于工作空间外 |
 | backup.verify | archive | 校验清单、格式、摘要和快照关系 |
 | backup.restore | archive, destination | 只恢复到新目录 |
@@ -126,7 +124,9 @@ REVISION_CONFLICT 先比较新旧记录；RESOURCE_BUSY 继续独立工作；PEN
 | action.continue | 同一任务、operation、expected_revision、pending_reference、preview_artifact、user_confirmation、arguments | 原确认交互续接 |
 | action.read | project, requirement, operation | 当前动作记录 |
 | binding.set / binding.list | project, requirement；写入另需 actor,binding,carrier,artifact,locator,basis,expected_revision，case? | 场景与载体映射 |
-| mind.plan | 任务、operation、binding、window_key、document_revision、authorization_basis | 基于通过/失败生成节点标记计划 |
+| mind.plan / mind.plan.batch | 任务、operation、binding（或 `bindings` ≤20）、window_key、document_revision、authorization_basis | 基于通过/失败生成单节点或小批节点标记计划；`action.record` 回读自动校验零 `\uFFFD` 乱码 |
+| sample.record / sample.list | project, requirement, actor, sample, entity_type, entity_id, environment, readonly_protected?, protection_reason?, exclusive?, t0_timestamp?, cleanup_status?, basis, expected_revision（列表支持 `scope:"project"`） | 活跃单据、精确时间起点 `T0` 与只读保护样本台账 |
+| handoff.card | project, requirement | 只读生成 6 要素“30 秒交接卡片”（结构化 JSON + 紧凑 Markdown） |
 | knowledge.write.plan | 任务、operation、tool、arguments、authorization_basis，early_write_basis? | 初始知识预览计划 |
 | http.execute | 任务、operation、expected_revision、authorized:true，system?,role? | 实际受限 HTTP 调用与读回 |
 | ui.module.register | 项目、需求、actor、module、definition、evidence、basis、expected_revision | 版本化 UI 契约 |
