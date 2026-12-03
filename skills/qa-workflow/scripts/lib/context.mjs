@@ -43,6 +43,7 @@ function local(rt, q) {
             "nexofolio",
             "http",
             "zentao",
+            "defect",
             "mind",
             "browser",
           ].includes(k),

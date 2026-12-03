@@ -275,24 +275,10 @@ export function auditDelivery(rt, q) {
       continue;
     }
     const body = fs.readFileSync(file, "utf8");
-    if (q.custom_bug_format_basis) {
-      warnings.push({ code: "CUSTOM_FORMAT_REQUIRES_REVIEW", bug: b.id });
-      continue;
-    }
-    const steps = body.indexOf("[步骤]"),
-      actual = body.indexOf("[结果]"),
-      expected = body.indexOf("[期望]");
-    if (!(steps >= 0 && actual > steps && expected > actual)) {
-      issue("BUG_SECTION_ORDER", { bug: b.id });
-      continue;
-    }
-    if (!/账号[:：]/.test(body.slice(0, steps)))
-      issue("BUG_ACCOUNT_SECTION_MISSING", { bug: b.id });
-    if (!/(?:^|\n)1[、.]/.test(body.slice(steps, actual)))
-      issue("BUG_STEPS_NOT_NUMBERED", { bug: b.id });
-    if (b.kind === "ui") {
+    const checkUiImages = (segment) => {
+      if (b.kind !== "ui") return;
       const images = [
-        ...body.slice(actual, expected).matchAll(/!\[[^\]]*\]\(([^\n]+?)\)/g),
+        ...segment.matchAll(/!\[[^\]]*\]\(([^\n]+?)\)/g),
       ].map((m) => m[1]);
       if (!images.length) issue("BUG_RESULT_IMAGE_MISSING", { bug: b.id });
       for (let target of images) {
@@ -322,7 +308,24 @@ export function auditDelivery(rt, q) {
         if (sha(fs.readFileSync(imagePath)) !== registered.data.sha256)
           issue("BUG_IMAGE_DRIFT", { bug: b.id });
       }
+    };
+    if (q.custom_bug_format_basis) {
+      warnings.push({ code: "CUSTOM_FORMAT_REQUIRES_REVIEW", bug: b.id });
+      checkUiImages(body);
+      continue;
     }
+    const steps = body.indexOf("[步骤]"),
+      actual = body.indexOf("[结果]"),
+      expected = body.indexOf("[期望]");
+    if (!(steps >= 0 && actual > steps && expected > actual)) {
+      issue("BUG_SECTION_ORDER", { bug: b.id });
+      continue;
+    }
+    if (!/账号[:：]/.test(body.slice(0, steps)))
+      issue("BUG_ACCOUNT_SECTION_MISSING", { bug: b.id });
+    if (!/(?:^|\n)1[、.]/.test(body.slice(steps, actual)))
+      issue("BUG_STEPS_NOT_NUMBERED", { bug: b.id });
+    checkUiImages(body.slice(actual, expected));
   }
   const pending = rt.blockers(q);
   if (pending.operations.length)

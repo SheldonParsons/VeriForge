@@ -7,8 +7,9 @@ import { httpExecute } from "./http.mjs";
 import { annotate } from "./annotate.mjs";
 import { MODULE_ACTIONS, moduleAction } from "./modules.mjs";
 import { SAMPLE_ACTIONS, sampleAction } from "./samples.mjs";
+import { SESSION_ACTIONS, sessionAction } from "./session.mjs";
 import { auditDelivery } from "./audit.mjs";
-import { bugDraft } from "./bugs.mjs";
+import { BUG_ACTIONS, bugAction } from "./bugs.mjs";
 
 export async function dispatch(workspace, q) {
   if (q.action === "screenshot.annotate") return annotate(q);
@@ -51,14 +52,13 @@ export async function dispatch(workspace, q) {
       "Secret values are not exposed by the CLI.",
     );
   }
+  if (q.action === "auth.session.acquire") return sessionAction(rt, q);
   const publicRequest = { ...q };
   if (q.action === "action.record") delete publicRequest.tool_result;
   rejectPlainSecrets(publicRequest);
+  if (SESSION_ACTIONS.has(q.action)) return sessionAction(rt, q);
   if (q.action === "delivery.audit") return auditDelivery(rt, q);
-  if (q.action === "bug.draft") {
-    rt.store.ready(true);
-    return bugDraft(rt, q);
-  }
+  if (BUG_ACTIONS.has(q.action)) return bugAction(rt, q);
   if (MODULE_ACTIONS.has(q.action)) return moduleAction(rt, q);
   if (SAMPLE_ACTIONS.has(q.action)) return sampleAction(rt, q);
   if (CONTEXT_ACTIONS.has(q.action)) return contextAction(rt, q);

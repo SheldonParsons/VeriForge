@@ -133,7 +133,9 @@ REVISION_CONFLICT 先比较新旧记录；RESOURCE_BUSY 继续独立工作；PEN
 | ui.module.read | project,module | 读取单个模块 |
 | ui.plan | 任务、operation、module、parameters、page_verified:true、page_evidence、authorization_basis | 生成宿主页面操作计划 |
 | screenshot.annotate | input, output, annotations, redactions?, synthetic? | PNG、标注清单及摘要 |
-| bug.draft | 任务、bug_id、bug，fixture_only? | 预提交 Markdown 和记录 |
+| bug.draft / bug.update / bug.list / bug.transition | 建草稿、修订草稿、列表查询、推进缺陷状态机（`uid_acquired/files_uploaded/submitted/fields_patched/image_verified/retested/closed/reopened/withdrawn`） | 预提交 Markdown、远端绑定与验图关单全生命周期 |
+| auth.session.acquire / status / release | `session_ref`, `scope`, `value`（仅受控输入）, `api_prefix?`, `browser_prefix?`, `expires_at?`, `sso_under_test?` | 仓库外 `0600` 加密串行会话分发，防并发刷新互踢，硬禁 SSO 测点注入 |
+| browser.profile.create / list / cleanup | `profile`, `task`（清理需归属或 `owner_stopped:true`） | 任务级临时无界面浏览器 `--user-data-dir` 分配与安全清理 |
 
 缺少参数按具体错误补齐，不通过试错循环执行写动作。工具计划需要核对当次宿主工具 schema；一个工具的参数变化不授权重新发出未知写请求。
 

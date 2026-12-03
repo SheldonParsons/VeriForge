@@ -18,6 +18,8 @@
 
 服务名相同不表示不同聊天共享同一个 MCP 服务进程。若多个服务进程启动 Chrome 时共用同一个用户目录，可能在新建标签前就遇到 profile 占用；此时 `new_page` 的 isolatedContext 不能解决底层启动冲突。
 
-先按实际版本检查启动参数。支持时使用专用 `--headless --isolated` 实例，或由宿主配置一个本任务独占的用户目录。保留原配置与其他会话的浏览器，不删除锁、不杀未知进程、不自动改成可见浏览器。独立实例需要重新核对登录身份。
+先按实际版本检查启动参数。支持时优先调用 `browser.profile.create` 为当前任务分配受管的临时 `--user-data-dir`（位于系统临时目录，`args_hint` 给出 `--headless --isolated --user-data-dir=...`），任务结束由 `browser.profile.cleanup` 仅清理本工具创建的临时目录；用 `browser.profile.list` 查看残留目录。保留原配置与其他会话的浏览器，不删除他人锁、不杀未知进程、不自动改成可见浏览器。
+
+涉及辅助认证 Token 时，使用 `auth.session.acquire/status/release` 按账号串行加锁管理本机 `0600` 加密会话（区分 `api_prefix` 如 `Bearer` 与 `browser_prefix` 如 `bearer`，防并发刷新互踢）；SSO 或登录链路本身为测点时传入 `sso_under_test:true` 硬性禁止注入，必须走真实浏览器登录。独立实例需要重新核对登录身份。
 
 记录实际 MCP 版本、启动模式、实例和临时文件位置。不要把本机 npm 缓存的绝对路径当成通用安装说明；在其他机器上按已安装包或可信官方安装入口重新解析。原生工具无法访问但允许启动独立 MCP 服务时，说明采用的接入方式与范围；不能据此声称所有宿主都已自动配置。
