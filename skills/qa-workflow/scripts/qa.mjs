@@ -1,138 +1,154 @@
 #!/usr/bin/env node
 import fs from "node:fs";
 import { fileURLToPath } from "node:url";
-import { Runtime } from "./lib/runtime.mjs";
-import { VERSION, Fault, need, object } from "./lib/store.mjs";
-import { Vault, rejectPlainSecrets } from "./lib/vault.mjs";
-import { CONTEXT_ACTIONS, contextAction } from "./lib/context.mjs";
-import { ACTIONS, actionCommand } from "./lib/actions.mjs";
-import { httpExecute } from "./lib/http.mjs";
+import { VERSION, Fault, need, object } from "./lib/errors.mjs";
 
-import { annotate } from "./lib/annotate.mjs";
-import { MODULE_ACTIONS, moduleAction } from "./lib/modules.mjs";
-import { auditDelivery } from "./lib/audit.mjs";
-import { bugDraft } from "./lib/bugs.mjs";
+const MAX_REQUEST_BYTES = 1024 * 1024;
+const MODE_FLAGS = new Set(["--capabilities", "--version", "--help"]);
+const KNOWN_FLAGS = new Set(["--workspace", "--request", ...MODE_FLAGS]);
+
+export function parseArgs(args) {
+  let workspace, requestFile, mode;
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (arg === "--workspace") {
+      need(
+        workspace === undefined,
+        "INVALID_INPUT",
+        "Duplicate --workspace argument.",
+      );
+      const next = args[i + 1];
+      need(
+        next !== undefined && next !== "" && !KNOWN_FLAGS.has(next),
+        "INVALID_INPUT",
+        "Missing value for --workspace.",
+      );
+      workspace = next;
+      i++;
+    } else if (arg === "--request") {
+      need(
+        requestFile === undefined,
+        "INVALID_INPUT",
+        "Duplicate --request argument.",
+      );
+      const next = args[i + 1];
+      need(
+        next !== undefined && next !== "" && !KNOWN_FLAGS.has(next),
+        "INVALID_INPUT",
+        "Missing value for --request.",
+      );
+      requestFile = next;
+      i++;
+    } else if (MODE_FLAGS.has(arg)) {
+      need(
+        mode === undefined,
+        "INVALID_INPUT",
+        "Conflicting mode flags. Use only one of --help, --version, or --capabilities.",
+      );
+      mode = arg;
+    } else {
+      throw new Fault(
+        "INVALID_INPUT",
+        "Unknown argument. Run with --help to see supported options.",
+      );
+    }
+  }
+  if (mode && (workspace !== undefined || requestFile !== undefined))
+    throw new Fault(
+      "INVALID_INPUT",
+      `${mode} cannot be combined with --workspace or --request.`,
+    );
+  return { workspace, requestFile, mode };
+}
 
 export async function execute(workspace, q) {
   need(object(q), "INVALID_INPUT", "A JSON object is required.");
+  need(
+    typeof q.action === "string" && q.action.trim(),
+    "INVALID_INPUT",
+    "A nonempty string action is required.",
+  );
   if (q.action === "capabilities")
     return {
       ...JSON.parse(
         fs.readFileSync(
           new URL("../assets/capabilities.json", import.meta.url),
+          "utf8",
         ),
       ),
       version: VERSION,
     };
-  if (q.action === "screenshot.annotate") return annotate(q);
-  need(workspace, "WORKSPACE_REQUIRED", "Select a workspace.");
-  const rt = new Runtime(workspace);
-  if (q.action?.startsWith("secret.")) {
-    rt.store.ready();
-    rt.maintainer(q);
-    const vault = new Vault(workspace);
-    if (q.action === "secret.put") {
-      need(
-        q.scope?.workspace_id === rt.store.read("workspace.json").data.id,
-        "CREDENTIAL_SCOPE",
-        "Credential belongs to another workspace.",
+  let dispatch;
+  try {
+    ({ dispatch } = await import("./lib/dispatch.mjs"));
+  } catch (e) {
+    if (e?.code === "ERR_MODULE_NOT_FOUND")
+      throw new Fault(
+        "DEPENDENCIES_MISSING",
+        "Local dependencies are not installed. Run `npm ci --omit=dev` in the Skill directory before running workflow actions.",
       );
-      return vault.put(q);
-    }
-    if (q.action === "secret.list")
-      return {
-        items: vault
-          .list()
-          .filter(
-            (x) =>
-              x.scope.workspace_id === rt.store.read("workspace.json").data.id,
-          ),
-        values_exposed: false,
-      };
-    if (q.action === "secret.status") {
-      const status = vault.status(q.ref);
-      need(
-        !status.configured ||
-          status.scope.workspace_id === rt.store.read("workspace.json").data.id,
-        "CREDENTIAL_SCOPE",
-        "Credential belongs to another workspace.",
-      );
-      return status;
-    }
-    throw new Fault(
-      "UNKNOWN_ACTION",
-      "Secret values are not exposed by the CLI.",
-    );
+    throw e;
   }
-  const publicRequest = { ...q };
-  if (q.action === "action.record") delete publicRequest.tool_result;
-  rejectPlainSecrets(publicRequest);
-  if (q.action === "delivery.audit") return auditDelivery(rt, q);
-  if (q.action === "bug.draft") {
-    rt.store.ready(true);
-    return bugDraft(rt, q);
-  }
-  if (MODULE_ACTIONS.has(q.action)) return moduleAction(rt, q);
-  if (CONTEXT_ACTIONS.has(q.action)) return contextAction(rt, q);
-  if (ACTIONS.has(q.action)) return actionCommand(rt, q);
-  if (q.action === "http.execute") return httpExecute(rt, q);
-  if (q.action?.startsWith("backup.")) {
-    const b = await import("./lib/archive.mjs");
-    if (q.action === "backup.create") return b.createBackup(workspace, q);
-    if (q.action === "backup.verify") {
-      const { manifest: m } = b.verifyBackup(q.archive);
-      return {
-        verified: true,
-        files: m.entries.length,
-        backup_time: m.created_at,
-        complete_for_registered_snapshots: m.complete_for_registered_snapshots,
-        exclusions: m.exclusions,
-      };
-    }
-    if (q.action === "backup.restore")
-      return b.restoreBackup(q.archive, q.destination);
-  }
-  return rt.dispatch(q);
+  return dispatch(workspace, q);
 }
-async function main() {
-  let workspace, requestFile, mode;
-  const args = process.argv.slice(2);
-  for (let i = 0; i < args.length; i++) {
-    if (args[i] === "--workspace") workspace = args[++i];
-    else if (args[i] === "--request") requestFile = args[++i];
-    else if (["--capabilities", "--version", "--help"].includes(args[i]))
-      mode = args[i];
-    else throw new Fault("INVALID_INPUT", "Unknown argument.");
+
+async function readRequestBytes(requestFile) {
+  if (requestFile !== undefined) {
+    let stat;
+    try {
+      stat = fs.statSync(requestFile);
+    } catch (e) {
+      if (e?.code === "ENOENT")
+        throw new Fault("REQUEST_FILE_NOT_FOUND", "Request file not found.");
+      throw e;
+    }
+    need(
+      stat.isFile(),
+      "INVALID_INPUT",
+      "Request path must be a regular file.",
+    );
+    need(
+      stat.size <= MAX_REQUEST_BYTES,
+      "INVALID_INPUT",
+      "Request exceeds 1 MiB.",
+    );
+    return fs.readFileSync(requestFile);
   }
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let n = 0;
+    process.stdin.on("data", (b) => {
+      n += b.length;
+      if (n > MAX_REQUEST_BYTES) {
+        reject(new Fault("INVALID_INPUT", "Request exceeds 1 MiB."));
+        process.stdin.destroy();
+      } else chunks.push(b);
+    });
+    process.stdin.on("error", reject);
+    process.stdin.on("end", () => resolve(Buffer.concat(chunks)));
+  });
+}
+
+async function main() {
+  const { workspace, requestFile, mode } = parseArgs(process.argv.slice(2));
   if (mode === "--version") {
     console.log(VERSION);
     return;
   }
   if (mode === "--help") {
     console.log(
-      "node scripts/qa.mjs --workspace PATH [--request FILE]\nOne JSON request on stdin. --capabilities and --version need no workspace.",
+      "Usage: node scripts/qa.mjs --workspace PATH [--request FILE]\n" +
+        "Pass one JSON request on stdin or via --request FILE (max 1 MiB).\n" +
+        "Standalone modes (no workspace or dependencies required): --help, --version, --capabilities.",
     );
     return;
   }
   let q;
   if (mode === "--capabilities") q = { action: "capabilities" };
   else {
-    const input = requestFile
-      ? fs.readFileSync(requestFile)
-      : await new Promise((resolve, reject) => {
-          const chunks = [];
-          let n = 0;
-          process.stdin.on("data", (b) => {
-            n += b.length;
-            if (n > 1024 * 1024) {
-              reject(new Fault("INVALID_INPUT", "Request exceeds 1 MiB."));
-              process.stdin.destroy();
-            } else chunks.push(b);
-          });
-          process.stdin.on("end", () => resolve(Buffer.concat(chunks)));
-        });
+    const input = await readRequestBytes(requestFile);
     need(
-      input.length <= 1024 * 1024,
+      input.length <= MAX_REQUEST_BYTES,
       "INVALID_INPUT",
       "Request exceeds 1 MiB.",
     );
@@ -145,6 +161,7 @@ async function main() {
   const result = await execute(workspace, q);
   console.log(JSON.stringify({ ok: true, action: q.action, result }));
 }
+
 if (
   process.argv[1] &&
   fileURLToPath(import.meta.url) === fs.realpathSync(process.argv[1])

@@ -170,3 +170,89 @@ test("delivery audit verifies inline images are registered for backup", async (t
   });
   assert.equal((await f.audit(q)).ready, true);
 });
+test("delivery audit symmetrically verifies displayed table against both identity formats", async (t) => {
+  for (const mode of ["display_order", "cases_array"]) {
+    const f = await fixture(t);
+    await f.evidence("cases-ok", [{ 场景: "First" }, { 场景: "Second" }]);
+    await f.evidence("cases-altered", [{ 场景: "Altered" }, { 场景: "Second" }]);
+    await f.evidence("cases-short", [{ 场景: "First" }]);
+    if (mode === "display_order") {
+      await f.evidence("identity", {
+        case_ids_in_display_order: ["case2", "case1"],
+      });
+    } else {
+      await f.evidence("identity", {
+        cases: [
+          { id: "case2", title: "First" },
+          { id: "case1", title: "Second" },
+        ],
+      });
+    }
+    const baseCases = [
+      { id: "case2", title: "First" },
+      { id: "case1", title: "Second" },
+    ];
+    await f.evidence("map-ok", {
+      source_artifact: "cases-ok",
+      identity_artifact: "identity",
+      cases: baseCases,
+    });
+    await f.evidence("map-altered", {
+      source_artifact: "cases-altered",
+      identity_artifact: "identity",
+      cases: baseCases,
+    });
+    await f.evidence("map-short", {
+      source_artifact: "cases-short",
+      identity_artifact: "identity",
+      cases: baseCases,
+    });
+    await f.evidence("proof");
+    await f.task();
+    await f.call({
+      action: "case.record",
+      task: "task1",
+      case: "case2",
+      case_title: "First",
+      status: "passed",
+      basis: "Observed",
+      evidence: ["proof"],
+      expected_revision: 0,
+    });
+    await f.call({
+      action: "case.record",
+      task: "task1",
+      case: "case1",
+      case_title: "Second",
+      status: "blocked",
+      basis: "Missing data",
+      expected_revision: 0,
+    });
+    const ok = await f.call({
+      action: "delivery.audit",
+      case_map_artifact: "map-ok",
+      runs: ["run1"],
+    });
+    assert.equal(ok.ready, true, `expected ready for matching ${mode}`);
+    const altered = await f.call({
+      action: "delivery.audit",
+      case_map_artifact: "map-altered",
+      runs: ["run1"],
+    });
+    assert.equal(altered.ready, false, `expected mismatch failure for ${mode}`);
+    assert.ok(
+      altered.issues.some((x) => x.code === "CASE_IDENTITY_MISMATCH"),
+      `expected CASE_IDENTITY_MISMATCH for ${mode}`,
+    );
+    const short = await f.call({
+      action: "delivery.audit",
+      case_map_artifact: "map-short",
+      runs: ["run1"],
+    });
+    assert.equal(short.ready, false, `expected size mismatch for ${mode}`);
+    assert.ok(
+      short.issues.some((x) => x.code === "CASE_MAP_SIZE_MISMATCH"),
+      `expected CASE_MAP_SIZE_MISMATCH for ${mode}`,
+    );
+  }
+});

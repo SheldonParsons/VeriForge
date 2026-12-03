@@ -42,4 +42,4 @@ Snapshots are content-addressed and immutable. Backups include managed records a
 
 Use Node.js 20.19+ and the committed lockfile. Run `npm ci`, `npm test`, `npm run validate`, then `npm run build`. `tools/verify-bundle.mjs` installs the extracted Skill in a temporary directory and runs CLI walkthroughs without the development checkout's dependencies.
 
-Keep synthetic data marked. Keep contributor notes free of personal account information and organization-specific incidents. Public archives are built from a strict allowlist and do not include `.git`, local material, cached dependencies or user workspaces. Scope limitations and user-facing setup belong in README and the reference guides.
+Keep synthetic data marked. Keep contributor notes free of personal account information and organization-specific incidents. Public archives are built strictly from the reviewed manifest (`tools/release-files.json`) and verified member-by-member after packaging; they do not include `.git`, local material, untracked drafts, cached dependencies or user workspaces. Scope limitations and user-facing setup belong in README and the reference guides.

@@ -59,7 +59,9 @@ export function auditDelivery(rt, q) {
   const source = readArtifact(map.source_artifact),
     identity = readArtifact(map.identity_artifact);
   if (source && identity) {
-    let rows, original;
+    let rows,
+      original,
+      parsed = false;
     try {
       rows = JSON.parse(
         fs.readFileSync(rt.store.path(source.data.path), "utf8"),
@@ -67,39 +69,59 @@ export function auditDelivery(rt, q) {
       original = JSON.parse(
         fs.readFileSync(rt.store.path(identity.data.path), "utf8"),
       );
+      parsed = true;
     } catch {
       issue("SOURCE_MAP_UNVERIFIED");
     }
-    if (
-      Array.isArray(rows) &&
-      Array.isArray(original?.case_ids_in_display_order)
-    ) {
-      if (
-        rows.length !== map.cases.length ||
-        original.case_ids_in_display_order.length !== rows.length
-      )
-        issue("CASE_MAP_SIZE_MISMATCH");
-      else
-        for (let i = 0; i < rows.length; i++)
-          if (
-            map.cases[i].id !== original.case_ids_in_display_order[i] ||
-            map.cases[i].title !== (rows[i]["场景"] ?? rows[i].title)
-          )
-            issue("CASE_IDENTITY_MISMATCH", {
-              position: i + 1,
-              case: map.cases[i].id,
-            });
-    } else if (Array.isArray(original?.cases)) {
-      if (
-        original.cases.length !== map.cases.length ||
-        map.cases.some(
-          (c, i) =>
-            c.id !== original.cases[i]?.id ||
-            c.title !== original.cases[i]?.title,
+    if (parsed) {
+      const displayed = Array.isArray(rows)
+        ? rows
+        : object(rows) && Array.isArray(rows.cases)
+          ? rows.cases
+          : null;
+      const displayedTitle = (row) =>
+        object(row) ? (row["场景"] ?? row.title) : undefined;
+      const displayedIdMismatch = (row, id) =>
+        object(row) && row.id !== undefined && row.id !== id;
+      if (!displayed) {
+        issue("SOURCE_MAP_UNVERIFIED");
+      } else if (Array.isArray(original?.case_ids_in_display_order)) {
+        if (
+          displayed.length !== map.cases.length ||
+          original.case_ids_in_display_order.length !== displayed.length
         )
-      )
-        issue("CASE_IDENTITY_MISMATCH");
-    } else issue("SOURCE_MAP_UNVERIFIED");
+          issue("CASE_MAP_SIZE_MISMATCH");
+        else
+          for (let i = 0; i < displayed.length; i++)
+            if (
+              map.cases[i].id !== original.case_ids_in_display_order[i] ||
+              map.cases[i].title !== displayedTitle(displayed[i]) ||
+              displayedIdMismatch(displayed[i], map.cases[i].id)
+            )
+              issue("CASE_IDENTITY_MISMATCH", {
+                position: i + 1,
+                case: map.cases[i].id,
+              });
+      } else if (Array.isArray(original?.cases)) {
+        if (
+          displayed.length !== map.cases.length ||
+          original.cases.length !== map.cases.length
+        )
+          issue("CASE_MAP_SIZE_MISMATCH");
+        else
+          for (let i = 0; i < map.cases.length; i++)
+            if (
+              map.cases[i].id !== original.cases[i]?.id ||
+              map.cases[i].title !== original.cases[i]?.title ||
+              map.cases[i].title !== displayedTitle(displayed[i]) ||
+              displayedIdMismatch(displayed[i], map.cases[i].id)
+            )
+              issue("CASE_IDENTITY_MISMATCH", {
+                position: i + 1,
+                case: map.cases[i].id,
+              });
+      } else issue("SOURCE_MAP_UNVERIFIED");
+    }
   }
   const selected = q.case_ids ?? ids;
   need(

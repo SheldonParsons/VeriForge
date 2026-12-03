@@ -66,8 +66,21 @@ export function requestURL(raw, origins) {
     );
   return u;
 }
+export function isLoopbackHost(hostname) {
+  const h = String(hostname ?? "").toLowerCase();
+  return h === "localhost" || h === "127.0.0.1" || h === "::1" || h === "[::1]";
+}
+export function requireSecureCredentialTransport(url, hasCredential) {
+  if (!hasCredential) return;
+  need(
+    url.protocol === "https:" || isLoopbackHost(url.hostname),
+    "INSECURE_TRANSPORT",
+    "Credentialed HTTP requests require HTTPS for non-loopback targets.",
+  );
+}
 export function validateRequest(request, origins) {
-  requestURL(request.url, origins);
+  const url = requestURL(request.url, origins);
+  requireSecureCredentialTransport(url, Boolean(request.credential_ref));
   const method = (request.method ?? "GET").toUpperCase();
   need(
     ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"].includes(
@@ -104,6 +117,10 @@ export async function fetchObserved(
   validateRequest(request, origins);
   const url = requestURL(request.url, origins),
     method = (request.method ?? "GET").toUpperCase();
+  requireSecureCredentialTransport(
+    url,
+    Boolean(credential || request.credential_ref),
+  );
   need(
     ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"].includes(
       method,

@@ -9,6 +9,7 @@ import {
   privateDirectory,
 } from "../skills/qa-workflow/scripts/lib/vault.mjs";
 import { walkFiles } from "../skills/qa-workflow/scripts/lib/store.mjs";
+import { validateRequest } from "../skills/qa-workflow/scripts/lib/http.mjs";
 async function vaultFixture(t) {
   const f = await fixture(t);
   process.env.VERIFORGE_PRIVATE_DIR = path.join(f.dir, "private");
@@ -124,6 +125,12 @@ async function serverFixture(t) {
       res.end("{}");
     } else if (req.url === "/timeout") {
       req.socket.destroy();
+    } else if (req.url === "/auth") {
+      res.end(
+        JSON.stringify({
+          authorized: req.headers.authorization === "Bearer synthetic-loopback-token",
+        }),
+      );
     } else
       res.end(JSON.stringify({ id: 1, state: writes ? "saved" : "initial" }));
   });
@@ -254,5 +261,92 @@ test("credential reference cannot be reassigned to a different project scope", a
         expected_revision: 1,
       }),
     error("CREDENTIAL_SCOPE"),
+  );
+});
+
+test("credentialed HTTP requires HTTPS for non-loopback targets but allows local loopback fixtures", async (t) => {
+  const f = await serverFixture(t);
+  process.env.VERIFORGE_PRIVATE_DIR = path.join(f.dir, "private");
+  process.env.VERIFORGE_VAULT_KEY = "synthetic-key-for-tests-only-123456789";
+  t.after(() => {
+    delete process.env.VERIFORGE_PRIVATE_DIR;
+    delete process.env.VERIFORGE_VAULT_KEY;
+  });
+  await f.call({
+    action: "project.configure",
+    expected_revision: 2,
+    integrations: {
+      http: { allowed_origins: [f.origin, "http://example.test", "https://example.test"] },
+    },
+  });
+  await f.call({
+    action: "secret.put",
+    ref: "loopback-token",
+    scope: {
+      workspace_id: f.store.read("workspace.json").data.id,
+      project: "demo",
+      system: "web",
+      environment: "fixture",
+      service: "http",
+      role: "tester",
+    },
+    value: { token: "synthetic-loopback-token" },
+    expected_revision: 0,
+  });
+  // Uncredentialed plain HTTP validation is allowed for configured origins.
+  assert.equal(
+    validateRequest({ url: "http://example.test/public" }, ["http://example.test"]),
+    "GET",
+  );
+  // Credentialed HTTPS validation is allowed for non-loopback origins.
+  assert.equal(
+    validateRequest(
+      { url: "https://example.test/api", credential_ref: "loopback-token" },
+      ["https://example.test"],
+    ),
+    "GET",
+  );
+  // Credentialed plain HTTP to non-loopback is rejected BEFORE dispatch.
+  await f.prep("insecure-remote", {
+    url: "http://example.test/api",
+    credential_ref: "loopback-token",
+  });
+  await assert.rejects(
+    f.call({
+      action: "http.execute",
+      task: "task1",
+      operation: "insecure-remote",
+      role: "tester",
+      expected_revision: 1,
+      authorized: true,
+    }),
+    error("INSECURE_TRANSPORT"),
+  );
+  assert.equal(
+    (await f.call({ action: "action.read", operation: "insecure-remote" })).data
+      .status,
+    "prepared",
+  );
+  // Credentialed plain HTTP to loopback fixture succeeds and redacts the secret.
+  await f.prep("loopback-auth", {
+    url: f.origin + "/auth",
+    credential_ref: "loopback-token",
+    expect: [
+      { path: "status", equals: 200 },
+      { path: "body.authorized", equals: true },
+    ],
+  });
+  const ok = await f.call({
+    action: "http.execute",
+    task: "task1",
+    operation: "loopback-auth",
+    role: "tester",
+    expected_revision: 1,
+    authorized: true,
+  });
+  assert.equal(ok.business_verdict, "passed");
+  assert.equal(
+    JSON.stringify(ok).includes("synthetic-loopback-token"),
+    false,
   );
 });

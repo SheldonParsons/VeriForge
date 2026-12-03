@@ -28,7 +28,7 @@ Agent 调用实际 MCP 后保存导图，并读回节点标记。`action.record`
 
 先在 `project.configure` 中配置 `http.allowed_origins`，再准备 provider=http 的动作。`http.execute` 需要任务授权和 `authorized:true`，在真正发送前自动记录 dispatch；不要提前手动派发同一 HTTP 动作。
 
-支持 JSON/文本请求、basic/bearer/token 凭据引用、超时、响应大小上限、禁止自动跟随重定向、路径断言和同源 GET 回读。写方法必须声明 write。写后缺少业务字段回读时保留 unknown；只核对 200 不足以认定保存成功。响应中的常见敏感字段脱敏；加密库已解锁时可另外保存私密原响应引用，否则回执说明原始私密内容未保存。
+支持 JSON/文本请求、basic/bearer/token 凭据引用、超时、响应大小上限、禁止自动跟随重定向、路径断言和同源 GET 回读。带凭据的非回环目标默认要求 HTTPS（回环地址如 `127.0.0.1`/`localhost` 保留给本地合成测试服务）；写方法必须声明 write。写后缺少业务字段回读时保留 unknown；只核对 200 不足以认定保存成功。响应中的常见敏感字段脱敏；加密库已解锁时可另外保存私密原响应引用，否则回执说明原始私密内容未保存。
 
 ```json
 {

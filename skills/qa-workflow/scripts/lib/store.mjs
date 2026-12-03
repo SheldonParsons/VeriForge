@@ -4,23 +4,12 @@ import os from "node:os";
 import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { parse as parseLossless, isLosslessNumber } from "lossless-json";
+import { VERSION, Fault, need, object } from "./errors.mjs";
 
-export const VERSION = "0.4.0-rc.2";
-export class Fault extends Error {
-  constructor(code, message, details = {}) {
-    super(message);
-    this.code = code;
-    this.details = details;
-  }
-}
-export function need(ok, code, message, details = {}) {
-  if (!ok) throw new Fault(code, message, details);
-}
+export { VERSION, Fault, need, object };
 export const sha = (bytes) =>
   crypto.createHash("sha256").update(bytes).digest("hex");
 export const now = () => new Date().toISOString();
-export const object = (x) =>
-  x !== null && typeof x === "object" && !Array.isArray(x);
 export function text(v, field, max = 4000) {
   need(
     typeof v === "string" && v.trim() && v.length <= max,

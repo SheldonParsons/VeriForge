@@ -15,13 +15,15 @@ import {
   Fault,
 } from "./store.mjs";
 
+const DETERMINISTIC_MTIME = new Date(2000, 0, 1, 0, 0, 0);
+
 export function zipFiles(files) {
   const items = {};
-  for (const [name, bytes] of Object.entries(files)) {
+  for (const name of Object.keys(files).sort()) {
     relative(name);
     items[name] = [
-      new Uint8Array(bytes),
-      { mtime: new Date("2000-01-01T00:00:00Z"), os: 3, attrs: 0o100600 << 16 },
+      new Uint8Array(files[name]),
+      { mtime: DETERMINISTIC_MTIME, os: 3, attrs: 0o100600 << 16 },
     ];
   }
   return Buffer.from(zipSync(items, { level: 6 }));

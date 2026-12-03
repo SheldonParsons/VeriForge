@@ -8,7 +8,7 @@ node <skill>/scripts/qa.mjs --workspace <workspace> --request /path/to/request.j
 
 也可从标准输入传入一个 JSON 对象。成功返回 ok:true；校验错误 ok:false、退出码 2；IO 错误退出码 3，先回读确认是否部分保存。普通请求不含口令、Cookie 或授权头；`secret.put` 的秘密仅通过受控本机标准输入传递。
 
-只了解本包能力时可运行 `node <skill>/scripts/qa.mjs --capabilities`，或传入 `{"action":"capabilities"}`。该操作无需 `--workspace`，不读取或创建用户工作空间；`screenshot.annotate` 也无需工作空间；其余命令明确指定目录。
+只了解本包能力时可运行 `node <skill>/scripts/qa.mjs --capabilities`、`--version` 或 `--help`，或传入 `{"action":"capabilities"}`。这些信息模式无需 `--workspace` 或先安装依赖，不读取或创建用户工作空间；缺依赖时执行其他动作会返回 `DEPENDENCIES_MISSING` 与安装提示；`--request` 文件不存在返回 `REQUEST_FILE_NOT_FOUND`；`screenshot.annotate` 无需工作空间；其余命令明确指定目录。
 
 ## 通用字段
 

@@ -14,7 +14,17 @@ import {
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), "veriforge-bundle-"));
 let calls = 0;
 try {
-  const archive = path.join(ROOT, "dist", `veriforge-${VERSION}.zip`),
+  const args = process.argv.slice(2);
+  let customArchive = null;
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] === "--archive" && args[i + 1]) {
+      customArchive = path.resolve(args[++i]);
+    } else {
+      throw new Error("Usage: node tools/verify-bundle.mjs [--archive PATH]");
+    }
+  }
+  const archive =
+      customArchive ?? path.join(ROOT, "dist", `veriforge-${VERSION}.zip`),
     bytes = fs.readFileSync(archive),
     entries = unzipChecked(bytes);
   for (const [ref, b] of Object.entries(entries)) {
@@ -179,7 +189,10 @@ try {
     host_discovery_verified: false,
   };
   atomicBytes(
-    path.join(ROOT, "dist", `veriforge-${VERSION}.verification.json`),
+    path.join(
+      path.dirname(archive),
+      `veriforge-${VERSION}.verification.json`,
+    ),
     encoded(result),
   );
   console.log(JSON.stringify(result));
