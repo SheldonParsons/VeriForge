@@ -115,7 +115,7 @@ REVISION_CONFLICT 先比较新旧记录；RESOURCE_BUSY 继续独立工作；PEN
 | project.configure | project, actor, integrations, expected_revision | 合并服务映射，不保存秘密 |
 | context.plan | project, requirement, stage, question, interface_context? | 宿主只读调用建议 |
 | context.record | project, requirement, actor, context, question, entries, expected_revision | 保留来源、范围、结论与快照 |
-| context.read / context.brief | project, requirement, query?, environment?, limit?, offset? | 摘要、冲突或背景文本 |
+| context.read / context.brief | project, requirement, scope?（`requirement`/`project`）, query?, environment?, limit?, offset? | 摘要、冲突或背景文本；`scope:"project"` 可跨需求复用同项目已确认规则 |
 | secret.put | actor, ref, scope, value, expected_revision | 加密保存，只回 metadata |
 | secret.status / secret.list | actor, ref? | 不返回秘密原值 |
 | action.prepare | project, requirement, task, actor, operation, provider, effect, resource, payload, authorization_basis | 固定输入与资源 |
@@ -129,10 +129,11 @@ REVISION_CONFLICT 先比较新旧记录；RESOURCE_BUSY 继续独立工作；PEN
 | handoff.card | project, requirement | 只读生成 6 要素“30 秒交接卡片”（结构化 JSON + 紧凑 Markdown） |
 | knowledge.write.plan | 任务、operation、tool、arguments、authorization_basis，early_write_basis? | 初始知识预览计划 |
 | http.execute | 任务、operation、expected_revision、authorized:true，system?,role? | 实际受限 HTTP 调用与读回 |
-| ui.module.register | 项目、需求、actor、module、definition、evidence、basis、expected_revision | 版本化 UI 契约 |
-| ui.module.read | project,module | 读取单个模块 |
-| ui.plan | 任务、operation、module、parameters、page_verified:true、page_evidence、authorization_basis | 生成宿主页面操作计划 |
-| screenshot.annotate | input, output, annotations, redactions?, synthetic? | PNG、标注清单及摘要 |
+| ui.module.register / read / list | 登记版本化 UI 契约（支持 `environments`/`roles` 多范围）、读取单个或按条件列出只读索引 | 优先复用高频只读查询/详情核对模块 |
+| ui.plan | 任务、operation、module、parameters（支持整串与字符串内 `${param}`）、page_verified:true、page_evidence、authorization_basis | 生成宿主页面操作计划 |
+| screenshot.annotate | input, output, annotations（支持防重叠布局、中英文折行、小控件序号圆标）, redactions?, synthetic? | PNG、标注清单及摘要（含 CJK 字体提示） |
+| prototype.extract / file.inspect | `source_path`（单页或多页 HTML 目录）；`path`（本地文件大小/SHA-256/图像元数据） | 无需工作空间；多页原型全量只读抽字（含隐藏面板/嵌图/外链/逐页覆盖表）与附件暂存核验 |
+| workspace.doctor | 无 | 只读一键体检：锁、恢复守卫、在途动作、残留浏览器目录、待同步、快照完整性与跨机源路径提示 |
 | bug.draft / bug.update / bug.list / bug.transition | 建草稿、修订草稿、列表查询、推进缺陷状态机（`uid_acquired/files_uploaded/submitted/fields_patched/image_verified/retested/closed/reopened/withdrawn`） | 预提交 Markdown、远端绑定与验图关单全生命周期 |
 | auth.session.acquire / status / release | `session_ref`, `scope`, `value`（仅受控输入）, `api_prefix?`, `browser_prefix?`, `expires_at?`, `sso_under_test?` | 仓库外 `0600` 加密串行会话分发，防并发刷新互踢，硬禁 SSO 测点注入 |
 | browser.profile.create / list / cleanup | `profile`, `task`（清理需归属或 `owner_stopped:true`） | 任务级临时无界面浏览器 `--user-data-dir` 分配与安全清理 |

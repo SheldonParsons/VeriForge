@@ -184,6 +184,8 @@ function local(rt, q) {
         "changed_rules",
         "unknowns",
       ],
+      dedup_and_master_ref_guidance:
+        "Before writing knowledge, search existing project topics to avoid duplicates; keep shared cross-client rules in one master entry and leave references on secondary surfaces.",
       discovery_is_not_complete: true,
     };
   }
@@ -237,12 +239,23 @@ function local(rt, q) {
       source_truth_not_inferred: true,
     });
   }
+  const scope = q.scope ?? "requirement";
+  need(
+    ["requirement", "project"].includes(scope),
+    "INVALID_INPUT",
+    "Context read scope must be requirement or project.",
+  );
+  const pattern =
+    scope === "project"
+      ? `projects/${slug(q.project)}/requirements/*/context/*.json`
+      : `${prefix}/context/*.json`;
   const entries = rt.store
-    .refs(`${prefix}/context/*.json`)
+    .refs(pattern)
     .flatMap((ref) => {
       const r = rt.store.read(ref);
       return r.data.entries.map((e) => ({
         ...e,
+        source_requirement: r.data.requirement,
         record: ref,
         record_revision: r.revision,
       }));
@@ -250,6 +263,9 @@ function local(rt, q) {
     .filter(
       (e) =>
         (q.include_superseded || e.status !== "superseded") &&
+        (scope === "requirement" ||
+          q.include_unconfirmed === true ||
+          e.status === "confirmed") &&
         (!q.environment || e.scope.environment === q.environment) &&
         (!q.query ||
           e.summary.toLocaleLowerCase().includes(q.query.toLocaleLowerCase())),
@@ -277,6 +293,7 @@ function local(rt, q) {
       status: e.status,
       scope: e.scope,
       reference: e.reference,
+      source_requirement: e.source_requirement ?? q.requirement,
       revision: e.revision ?? null,
       summary: e.summary.slice(0, 400),
       summary_truncated: e.summary.length > 400,
@@ -301,8 +318,9 @@ function local(rt, q) {
         `Listed ${selection.items.length}/${selection.total} source entries. Missing evidence remains unknown; this is not a complete requirement specification.`,
       ].join("\n"),
       ...selection,
+      scope,
       conflicts,
       complete_requirements: false,
     };
-  return { ...selection, conflicts, complete_requirements: false };
+  return { ...selection, scope, conflicts, complete_requirements: false };
 }

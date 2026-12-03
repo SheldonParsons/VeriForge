@@ -8,13 +8,25 @@ import { annotate } from "./annotate.mjs";
 import { MODULE_ACTIONS, moduleAction } from "./modules.mjs";
 import { SAMPLE_ACTIONS, sampleAction } from "./samples.mjs";
 import { SESSION_ACTIONS, sessionAction } from "./session.mjs";
+import { PROTOTYPE_ACTIONS, extractPrototype, inspectFile } from "./prototype.mjs";
+import { workspaceDoctor } from "./doctor.mjs";
 import { auditDelivery } from "./audit.mjs";
 import { BUG_ACTIONS, bugAction } from "./bugs.mjs";
 
 export async function dispatch(workspace, q) {
   if (q.action === "screenshot.annotate") return annotate(q);
+  if (PROTOTYPE_ACTIONS.has(q.action)) {
+    rejectPlainSecrets(q);
+    return q.action === "prototype.extract"
+      ? extractPrototype(q)
+      : inspectFile(q);
+  }
   need(workspace, "WORKSPACE_REQUIRED", "Select a workspace.");
   const rt = new Runtime(workspace);
+  if (q.action === "workspace.doctor") {
+    rt.store.ready();
+    return workspaceDoctor(rt);
+  }
   if (q.action.startsWith("secret.")) {
     rt.store.ready();
     rt.maintainer(q);

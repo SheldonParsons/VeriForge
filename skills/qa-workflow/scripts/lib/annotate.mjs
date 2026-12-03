@@ -1,5 +1,4 @@
 import fs from "node:fs";
-import path from "node:path";
 import sharp from "sharp";
 import {
   need,
@@ -10,6 +9,7 @@ import {
   canonical,
   now,
 } from "./store.mjs";
+
 const xml = (s) =>
   s
     .replaceAll("&", "&amp;")
@@ -17,6 +17,73 @@ const xml = (s) =>
     .replaceAll(">", "&gt;")
     .replaceAll('"', "&quot;")
     .replaceAll("'", "&apos;");
+
+const CJK_RE = /[\u2e80-\u9fff\uf900-\ufaff\uff00-\uffef]/;
+const FONT_FAMILY =
+  "'PingFang SC', 'Noto Sans CJK SC', 'Microsoft YaHei', 'Hiragino Sans GB', 'WenQuanYi Micro Hei', sans-serif";
+
+function charWidthUnits(ch) {
+  return CJK_RE.test(ch) ? 1.0 : 0.58;
+}
+
+function wrapLabel(str, maxWidthPx, fontSize) {
+  const maxUnits = Math.max(6, (maxWidthPx - 20) / fontSize);
+  const lines = [];
+  let line = "",
+    units = 0;
+  for (const ch of Array.from(str)) {
+    const u = charWidthUnits(ch);
+    if (units + u > maxUnits && line) {
+      lines.push(line);
+      line = ch;
+      units = u;
+    } else {
+      line += ch;
+      units += u;
+    }
+  }
+  if (line) lines.push(line);
+  return lines;
+}
+
+function overlaps(a, b) {
+  return !(
+    a.x + a.w + 4 <= b.x ||
+    b.x + b.w + 4 <= a.x ||
+    a.y + a.h + 4 <= b.y ||
+    b.y + b.h + 4 <= a.y
+  );
+}
+
+function placeLabel(box, lw, lh, canvasW, canvasH, placed) {
+  const clamp = (x, y) => ({
+    x: Math.max(8, Math.min(canvasW - lw - 8, Math.round(x))),
+    y: Math.max(8, Math.min(canvasH - lh - 8, Math.round(y))),
+    w: lw,
+    h: lh,
+  });
+  const candidates = [
+    clamp(box.x, box.y - lh - 8),
+    clamp(box.x, box.y + box.height + 8),
+    clamp(box.x + box.width + 8, box.y),
+    clamp(box.x - lw - 8, box.y),
+    clamp(box.x, box.y - lh * 2 - 14),
+    clamp(box.x, box.y + box.height + lh + 14),
+  ];
+  for (const cand of candidates) {
+    if (!placed.some((p) => overlaps(cand, p))) return cand;
+  }
+  // Fallback: step downward/upward until clear or clamped
+  let cur = candidates[0];
+  for (let step = 1; step <= 8; step++) {
+    const down = clamp(cur.x, cur.y + step * (lh + 6));
+    if (!placed.some((p) => overlaps(down, p))) return down;
+    const up = clamp(cur.x, cur.y - step * (lh + 6));
+    if (!placed.some((p) => overlaps(up, p))) return up;
+  }
+  return cur;
+}
+
 export async function annotate(q) {
   const input = canonical(text(q.input, "input")),
     output = canonical(text(q.output, "output"));
@@ -72,9 +139,12 @@ export async function annotate(q) {
       `<rect x="${b.x}" y="${b.y}" width="${b.width}" height="${b.height}" fill="#172033"/>`,
     );
   }
+  const placedLabels = [];
+  let cjkLabelsPresent = false;
   q.annotations.forEach((a, i) => {
     const b = box(a.box),
       label = text(a.label, "label", 100);
+    if (CJK_RE.test(label)) cjkLabelsPresent = true;
     const color = a.color ?? "#087F8C";
     need(
       /^#[0-9a-f]{6}$/i.test(color),
@@ -83,23 +153,35 @@ export async function annotate(q) {
     );
     const size = Math.max(14, Math.min(28, Math.round(w / 70))),
       lineHeight = size + 10;
-    const words = Array.from(`${i + 1}. ${label}`);
-    const available = Math.min(w - 16, Math.max(220, b.width)),
-      lineLen = Math.max(8, Math.floor((available - 20) / size));
-    const lines = [];
-    for (let n = 0; n < words.length; n += lineLen)
-      lines.push(words.slice(n, n + lineLen).join(""));
+    const textStr = `${i + 1}. ${label}`;
+    const available = Math.min(w - 16, Math.max(220, b.width));
+    const lines = wrapLabel(textStr, available, size);
     const lh = lines.length * lineHeight + 12;
     need(lh <= h - 16, "INVALID_ANNOTATION", "Label cannot fit screenshot.");
-    const lx = Math.min(Math.max(8, b.x), w - available - 8),
-      ly =
-        b.y >= lh + 8 ? b.y - lh - 6 : Math.min(h - lh - 8, b.y + b.height + 6);
+    const rect = placeLabel(b, available, lh, w, h, placedLabels);
+    placedLabels.push(rect);
+
+    const isSmall = b.width < 48 || b.height < 48 || a.style === "callout";
     overlays.push(
-      `<rect x="${b.x}" y="${b.y}" width="${b.width}" height="${b.height}" rx="6" fill="none" stroke="${color}" stroke-width="3"/><rect x="${lx}" y="${ly}" width="${available}" height="${lh}" rx="8" fill="${color}"/>`,
+      `<rect x="${b.x}" y="${b.y}" width="${b.width}" height="${b.height}" rx="6" fill="none" stroke="${color}" stroke-width="3"/>`,
+    );
+    if (isSmall) {
+      const bx = Math.max(12, Math.min(w - 12, b.x));
+      const by = Math.max(12, Math.min(h - 12, b.y));
+      const tx = rect.x + rect.w / 2;
+      const ty = rect.y + (rect.y < b.y ? rect.h : 0);
+      overlays.push(
+        `<line x1="${bx}" y1="${by}" x2="${Math.round(tx)}" y2="${Math.round(ty)}" stroke="${color}" stroke-width="2" stroke-dasharray="4,3"/>`,
+        `<circle cx="${bx}" cy="${by}" r="11" fill="${color}"/>`,
+        `<text x="${bx}" y="${by + 5}" text-anchor="middle" fill="white" font-family="${FONT_FAMILY}" font-size="13" font-weight="bold">${i + 1}</text>`,
+      );
+    }
+    overlays.push(
+      `<rect x="${rect.x}" y="${rect.y}" width="${rect.w}" height="${rect.h}" rx="8" fill="${color}"/>`,
     );
     lines.forEach((line, j) =>
       overlays.push(
-        `<text x="${lx + 10}" y="${ly + size + 8 + j * lineHeight}" fill="white" font-family="sans-serif" font-size="${size}">${xml(line)}</text>`,
+        `<text x="${rect.x + 10}" y="${rect.y + size + 8 + j * lineHeight}" fill="white" font-family="${FONT_FAMILY}" font-size="${size}">${xml(line)}</text>`,
       ),
     );
   });
@@ -118,8 +200,10 @@ export async function annotate(q) {
     width: w,
     height: h,
     annotations: q.annotations,
+    placed_labels: placedLabels,
     redactions: masks,
     redaction_method: "opaque overlay",
+    cjk_labels_present: cjkLabelsPresent,
     synthetic: q.synthetic === true,
     created_at: now(),
   };
@@ -136,6 +220,13 @@ export async function annotate(q) {
     sha256: manifest.output_sha256,
     source_preserved: true,
     synthetic: manifest.synthetic,
+    cjk_labels_present: cjkLabelsPresent,
+    ...(cjkLabelsPresent
+      ? {
+          font_note:
+            "CJK labels rendered via system sans-serif fallback; visually verify output PNG for missing-glyph boxes on minimal Linux hosts.",
+        }
+      : {}),
     requires_visual_review: true,
   };
 }

@@ -1,23 +1,62 @@
 import { need, object, text, slug, receipt } from "./store.mjs";
+import { page } from "./runtime.mjs";
 import { actionCommand } from "./actions.mjs";
 import { rejectPlainSecrets } from "./vault.mjs";
+
 export const MODULE_ACTIONS = new Set([
   "ui.module.register",
   "ui.module.read",
+  "ui.module.list",
   "ui.plan",
 ]);
+
 const moduleRef = (q) =>
   `projects/${slug(q.project)}/ui/${slug(q.module)}.json`;
+
+function scopeEnvironments(scope) {
+  const list = Array.isArray(scope.environments)
+    ? scope.environments
+    : scope.environment
+      ? [scope.environment]
+      : [];
+  return [...new Set(list.filter((x) => typeof x === "string" && x.trim()))];
+}
+
+function scopeRoles(scope) {
+  const list = Array.isArray(scope.roles)
+    ? scope.roles
+    : scope.role
+      ? [scope.role]
+      : [];
+  return [...new Set(list.filter((x) => typeof x === "string" && x.trim()))];
+}
+
 function substitute(v, params) {
   if (typeof v === "string") {
-    const m = v.match(/^\$\{([a-zA-Z0-9_]+)\}$/);
-    if (m) {
+    const exact = v.match(/^\$\{([a-zA-Z0-9_]+)\}$/);
+    if (exact) {
       need(
-        Object.hasOwn(params, m[1]),
+        Object.hasOwn(params, exact[1]),
         "MISSING_PARAMETER",
         "Missing UI module parameter.",
       );
-      return params[m[1]];
+      return params[exact[1]];
+    }
+    if (v.includes("${")) {
+      return v.replace(/\$\{([a-zA-Z0-9_]+)\}/g, (_, key) => {
+        need(
+          Object.hasOwn(params, key),
+          "MISSING_PARAMETER",
+          "Missing UI module parameter.",
+        );
+        const val = params[key];
+        need(
+          ["string", "number", "boolean"].includes(typeof val),
+          "INVALID_INPUT",
+          "Inline template parameter must be a scalar value.",
+        );
+        return String(val);
+      });
     }
     return v;
   }
@@ -28,9 +67,47 @@ function substitute(v, params) {
     );
   return v;
 }
+
 export async function moduleAction(rt, q) {
   rt.store.ready();
   if (q.action === "ui.module.read") return rt.store.read(moduleRef(q));
+
+  if (q.action === "ui.module.list") {
+    const project = slug(q.project);
+    rt.store.read(`projects/${project}/project.json`);
+    const items = rt.store
+      .refs(`projects/${project}/ui/*.json`)
+      .map((ref) => {
+        const r = rt.store.read(ref);
+        const d = r.data.definition;
+        const envs = scopeEnvironments(d.scope);
+        const roles = scopeRoles(d.scope);
+        const hasWrite = d.steps.some((s) => s.effect === "write");
+        return {
+          path: ref,
+          revision: r.revision,
+          module: r.data.module,
+          purpose: d.purpose ?? r.data.basis,
+          status: d.status,
+          system: d.scope.system,
+          environments: envs,
+          roles,
+          step_count: d.steps.length,
+          has_write_effect: hasWrite,
+          source_requirement: r.data.source_requirement ?? null,
+        };
+      })
+      .filter(
+        (m) =>
+          (!q.system || m.system === q.system) &&
+          (!q.environment || m.environments.includes(q.environment)) &&
+          (!q.role || m.roles.includes(q.role)) &&
+          (!q.status || m.status === q.status) &&
+          (!q.readonly_only || !m.has_write_effect),
+      );
+    return page(items, q);
+  }
+
   if (q.action === "ui.module.register")
     return rt.store.locked(() => {
       rt.scoped(q);
@@ -44,13 +121,15 @@ export async function moduleAction(rt, q) {
         "Scoped steps required.",
       );
       const scope = definition.scope;
+      const envs = scopeEnvironments(scope),
+        roles = scopeRoles(scope);
       need(
         scope.project === q.project &&
-          scope.environment &&
-          scope.role &&
+          envs.length > 0 &&
+          roles.length > 0 &&
           scope.system,
         "MODULE_SCOPE",
-        "Project, system, environment and role are required.",
+        "Project, system, environment(s) and role(s) are required.",
       );
       rt.systems([{ project: q.project, system: scope.system }]);
       need(
@@ -80,6 +159,7 @@ export async function moduleAction(rt, q) {
         "EVIDENCE_REQUIRED",
         "Verified modules need real observed evidence.",
       );
+      const hasWrite = definition.steps.some((s) => s.effect === "write");
       const ref = moduleRef(q);
       return receipt(
         ref,
@@ -95,8 +175,15 @@ export async function moduleAction(rt, q) {
           },
           q.expected_revision,
         ),
+        hasWrite
+          ? {
+              guidance:
+                "Prefer reusable UI modules for high-frequency read-only queries and detail checks; keep volatile write forms in task-level lightweight steps.",
+            }
+          : {},
       );
     });
+
   const task = rt.task(q),
     module = rt.store.read(moduleRef(q)),
     d = module.data.definition,
@@ -106,15 +193,17 @@ export async function moduleAction(rt, q) {
     "MODULE_UNVERIFIED",
     "Capture the real page before reusing this module.",
   );
+  const envs = scopeEnvironments(d.scope),
+    roles = scopeRoles(d.scope);
   need(
     d.scope.project === q.project &&
-      c.environment === d.scope.environment &&
-      c.roles?.includes(d.scope.role) &&
+      envs.includes(c.environment) &&
+      roles.some((role) => c.roles?.includes(role)) &&
       c.systems?.some(
         (x) => x.project === q.project && x.system === d.scope.system,
       ),
     "MODULE_SCOPE",
-    "Reuse requires the same verified project, system, environment and role.",
+    "Reuse requires a verified matching project, system, environment and role.",
   );
   need(
     q.page_verified === true && q.page_evidence,
@@ -124,6 +213,10 @@ export async function moduleAction(rt, q) {
   rt.artifact(task.prefix, q.page_evidence);
   const steps = substitute(d.steps, q.parameters ?? {});
   rejectPlainSecrets(steps);
+  const resourceRole =
+    q.role && roles.includes(q.role)
+      ? q.role
+      : roles.find((r) => c.roles?.includes(r)) ?? roles[0];
   return actionCommand(rt, {
     ...q,
     action: "action.prepare",
@@ -131,7 +224,7 @@ export async function moduleAction(rt, q) {
     effect: steps.some((x) => x.effect === "write") ? "write" : "read",
     resource:
       q.resource ??
-      `ui:${q.project}:${d.scope.system}:${d.scope.environment}:${d.scope.role}`,
+      `ui:${q.project}:${d.scope.system}:${c.environment}:${resourceRole}`,
     payload: {
       headless: q.visible === true ? false : true,
       steps,
